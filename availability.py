@@ -357,6 +357,9 @@ def match_centre(building, candidates, brand_words=(), aliases=None):
         top = [t for t in scored if t[0] == scored[0][0]]
         if len(top) == 1 or len({t[2] for t in top}) == 1:
             return top[0][1]
+        plain = [t for t in top if '(' not in t[2]]  # main listing over "(7-Seater Office)" duplicates
+        if len(plain) == 1:
+            return plain[0][1]
         candidates = [c for c in candidates if c['id'] in {t[1] for t in top}]
     outs = _outwards(building)
     if outs:
