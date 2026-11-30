@@ -3643,7 +3643,7 @@ def admin_availability_run():
     """Refresh now in the background (a full run takes longer than the
     request timeout). ?operator=workspace refreshes just one."""
     op = request.args.get('operator')
-    if op and op not in availability.OPERATOR_SOURCES:
+    if op and op not in availability.OPERATOR_SOURCES and op != 'hubble':
         return jsonify({'ok': False, 'error': f'unknown operator {op}'}), 400
     if _availability_running.locked():
         return jsonify({'ok': False, 'error': 'a refresh is already running'}), 409
