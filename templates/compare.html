@@ -628,7 +628,7 @@ body { font-family: 'Plus Jakarta Sans', sans-serif; background: #F7F8FC; color:
             </div>
             {% for o in (c.price_options or [])[1:] %}
             <div style="display:flex;align-items:baseline;gap:4px;flex-wrap:wrap">
-              <span style="font-size:15px;font-weight:800;color:#1E22AA">£{{ '{:,}'.format(o.amount) }}</span><span class="price-suffix">{{ option_suffix(o) }}</span>
+              <span class="meta-value price">£{{ '{:,}'.format(o.amount) }}</span><span class="price-suffix">{{ option_suffix(o) }}</span>
               {% if o.note %}<span style="font-size:11px;color:#9CA3AF">({{ o.note }})</span>{% endif %}
             </div>
             {% endfor %}
