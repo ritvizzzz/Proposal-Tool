@@ -3654,6 +3654,19 @@ def admin_availability_run():
         threading.Thread(target=_run_availability, args=(availability.refresh_all,), daemon=True).start()
     return jsonify({'ok': True, 'started': op or 'all'})
 
+@app.route('/admin/availability/manual', methods=['POST'])
+def admin_availability_manual():
+    """One-off load for operators without a live source: JSON body
+    {operator, prefixes: [...], aliases: {...}, units: [{building, unit,
+    desks, sqft, price_month, status, available_from}, ...]}."""
+    data = request.get_json(force=True)
+    if not data.get('operator') or not data.get('prefixes') or not isinstance(data.get('units'), list):
+        return jsonify({'ok': False, 'error': 'operator, prefixes and units are required'}), 400
+    if data['operator'] in availability.OPERATOR_SOURCES:
+        return jsonify({'ok': False, 'error': 'this operator has a live source'}), 400
+    return jsonify({'ok': True, **availability.store_manual(
+        get_db, data['operator'], [p.lower() for p in data['prefixes']], data['units'], data.get('aliases'))})
+
 @app.route('/admin/availability/unmatched')
 def admin_availability_unmatched():
     """Units whose building didn't match a centre -- buildings missing from

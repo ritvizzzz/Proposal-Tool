@@ -464,3 +464,31 @@ def refresh_all(get_db):
         out.append(refresh_operator(get_db, key))
         time.sleep(1)
     return out
+
+def store_manual(get_db, operator, prefixes, units, aliases=None):
+    """One-off load of an operator's availability from files they sent (PDFs,
+    screenshots) rather than a live source. Replaces that operator's previous
+    manual rows; not touched by the weekly refresh, so it goes stale until the
+    next load -- fetched_at shows how old it is."""
+    now = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
+    matched = 0
+    with get_db() as conn:
+        rows = conn.execute('SELECT id, name, address FROM centres').fetchall()
+        alias_names = set((aliases or {}).values())
+        cands = [dict(r) for r in rows if any((r['name'] or '').lower().startswith(p) for p in prefixes)
+                 or r['name'] in alias_names]
+        brand_words = {w for p in prefixes for w in _words(p)}
+        conn.execute("DELETE FROM centre_availability WHERE operator=? AND source='manual'", (operator,))
+        for u in units:
+            cid = match_centre(u['building'], cands, brand_words, aliases)
+            matched += cid is not None
+            conn.execute('''INSERT INTO centre_availability (operator, centre_id, building, unit, desks, desks_max,
+                            sqft, price_month, status, available_from, product, source, fetched_at)
+                            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                         (operator, cid, u['building'][:300], u['unit'], u.get('desks'), u.get('desks_max'),
+                          u.get('sqft'), int(round(u['price_month'])), u.get('status') or 'available',
+                          u.get('available_from'), u.get('product'), 'manual', now))
+        conn.execute('INSERT OR REPLACE INTO availability_runs (operator, last_run, ok, units, matched, error) '
+                     "VALUES (?,?,1,?,?,'manual load -- not refreshed automatically')",
+                     (operator, now, len(units), matched))
+    return {'operator': operator, 'units': len(units), 'matched': matched}
