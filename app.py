@@ -3696,7 +3696,10 @@ def api_centre_availability(cid):
         rows = conn.execute('''SELECT operator, unit, desks, desks_max, sqft, price_month, status, available_from,
                                       product, source, fetched_at FROM centre_availability
                                WHERE centre_id=? ORDER BY status, price_month''', (cid,)).fetchall()
-    return jsonify([dict(r) for r in rows])
+    resp = jsonify([dict(r) for r in rows])
+    # The map (on Netlify) loads this from another domain, like /api/map-data
+    resp.headers['Access-Control-Allow-Origin'] = '*'
+    return resp
 
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 5001))
