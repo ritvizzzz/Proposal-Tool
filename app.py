@@ -1703,6 +1703,20 @@ def compare_direct():
     recommended_ids_param = request.args.get('recommended_ids', '').strip()
     if not ids_param:
         return 'No space IDs provided', 400
+    # Offices the team ticked on the map: {centre name: [[desks, desks_max,
+    # £/month], ...]} -> this link's own prices, as whole-office prices
+    price_overrides = None
+    try:
+        picked = json.loads(request.args.get('offices') or '{}')
+        overrides = {}
+        for cname, offices in (picked.items() if isinstance(picked, dict) else []):
+            opts = [{'desks': int(o[0]), 'desks_max': int(o[1]), 'amount': int(o[2]), 'office': True, 'note': ''}
+                    for o in offices if isinstance(o, list) and len(o) >= 3]
+            if opts:
+                overrides[str(cname)] = sorted(opts, key=lambda o: o['amount'])
+        price_overrides = json.dumps(overrides, sort_keys=True) if overrides else None
+    except (ValueError, TypeError):
+        price_overrides = None
 
     hubble_ids = [i.strip() for i in ids_param.split(',') if i.strip()]
     names      = [urllib.parse.unquote(n) for n in names_param.split(',') if n.strip()]
@@ -1715,6 +1729,10 @@ def compare_direct():
         # Reuse an existing share_link with the same set of space IDs
         # Use a canonical key (sorted, pipe-separated) to match without scanning all rows
         canonical_key = '|'.join(sorted_ids)
+        if price_overrides:
+            # A different office selection is a different proposal -- never
+            # change the prices on a link that may already have been sent
+            canonical_key += '|offices:' + hashlib.sha1(price_overrides.encode()).hexdigest()[:12]
         token = None
         existing_label = None
         row = conn.execute(
@@ -1724,7 +1742,7 @@ def compare_direct():
         if row:
             token = row['token']
             existing_label = row['label']
-        else:
+        elif not price_overrides:
             # Legacy: scan recent links (capped) for backward compat with rows without canonical_ids
             for old_row in conn.execute('SELECT token, label, centre_ids FROM share_links WHERE canonical_ids IS NULL ORDER BY created_at DESC LIMIT 200').fetchall():
                 try:
@@ -1744,9 +1762,9 @@ def compare_direct():
             else:
                 label = ', '.join(centre_names[:2]) + (' + more' if len(centre_names) > 2 else '')
             conn.execute(
-                'INSERT INTO share_links (token, label, centre_ids, centre_names, canonical_ids, personalised_message, recommended_ids) VALUES (?,?,?,?,?,?,?)',
+                'INSERT INTO share_links (token, label, centre_ids, centre_names, canonical_ids, personalised_message, recommended_ids, price_overrides) VALUES (?,?,?,?,?,?,?,?)',
                 (token, label, json.dumps(hubble_ids), json.dumps(centre_names), canonical_key,
-                 personalised_message or None, recommended_ids_param or None)
+                 personalised_message or None, recommended_ids_param or None, price_overrides)
             )
         else:
             updates = []

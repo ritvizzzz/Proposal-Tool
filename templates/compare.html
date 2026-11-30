@@ -609,16 +609,26 @@ body { font-family: 'Plus Jakarta Sans', sans-serif; background: #F7F8FC; color:
         {% if c.min_desks %}
         <div style="font-size:12px;color:#6B7280;margin-bottom:4px">From {{ c.min_desks }} desk{{ 's' if c.min_desks != 1 else '' }}</div>
         {% endif %}
+        {# A quoted option is either a whole office (picked on the map: "£540
+           /month for a 3–4 desk office") or a per-desk quote ("£135 /desk/month
+           for 4 desks", Rico's proposal) #}
+        {% macro option_suffix(o) -%}
+          {%- if o.office -%}
+            /month for a {{ o.desks }}{% if o.desks_max and o.desks_max != o.desks %}–{{ o.desks_max }}{% endif %} desk office
+          {%- else -%}
+            /desk/month for {{ o.desks }} desks
+          {%- endif -%}
+        {%- endmacro %}
         {% if c.price_from %}
         <div class="card-price-row">
           <div class="card-meta" style="display:flex;flex-direction:column;gap:2px">
             <div style="display:flex;align-items:baseline;gap:4px;flex-wrap:wrap">
-              <span class="meta-value price">£{{ c.price_from }}</span><span class="price-suffix">/desk/month{% if c.price_options %} for {{ c.price_options[0].desks }} desks{% endif %}</span>
+              <span class="meta-value price">£{{ '{:,}'.format(c.price_from) if c.price_options and c.price_from is number else c.price_from }}</span><span class="price-suffix">{% if c.price_options %}{{ option_suffix(c.price_options[0]) }}{% else %}/desk/month{% endif %}</span>
               {% if c.price_options and c.price_options[0].note %}<span style="font-size:11px;color:#9CA3AF">({{ c.price_options[0].note }})</span>{% endif %}
             </div>
             {% for o in (c.price_options or [])[1:] %}
             <div style="display:flex;align-items:baseline;gap:4px;flex-wrap:wrap">
-              <span style="font-size:15px;font-weight:800;color:#1E22AA">£{{ o.amount }}</span><span class="price-suffix">/desk/month for {{ o.desks }} desks</span>
+              <span style="font-size:15px;font-weight:800;color:#1E22AA">£{{ '{:,}'.format(o.amount) }}</span><span class="price-suffix">{{ option_suffix(o) }}</span>
               {% if o.note %}<span style="font-size:11px;color:#9CA3AF">({{ o.note }})</span>{% endif %}
             </div>
             {% endfor %}
