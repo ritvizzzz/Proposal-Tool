@@ -1444,6 +1444,8 @@ def share_link_create():
         return jsonify({'error': 'centre_ids required'}), 400
     centre_names = data.get('centre_names', [])
     recommended_ids = [str(r) for r in (data.get('recommended_ids') or [])]
+    # Office picks carried on a pasted map link (same as /compare?offices=)
+    price_overrides = _parse_office_picks(data.get('offices'))
     sorted_ids = sorted(centre_ids)
 
     with get_db() as conn:
@@ -1469,7 +1471,7 @@ def share_link_create():
                     centre_names.append(fallback_name)
 
         # Reuse existing link with same space set (avoids dashboard duplicates)
-        canonical_key = '|'.join(sorted_ids)
+        canonical_key = _canonical_with_picks('|'.join(sorted_ids), price_overrides)
         token = None
         row = conn.execute(
             'SELECT token FROM share_links WHERE canonical_ids=? ORDER BY created_at DESC LIMIT 1',
@@ -1477,7 +1479,7 @@ def share_link_create():
         ).fetchone()
         if row:
             token = row['token']
-        else:
+        elif not price_overrides:
             for old_row in conn.execute('SELECT token, centre_ids FROM share_links WHERE canonical_ids IS NULL ORDER BY created_at DESC LIMIT 200').fetchall():
                 try:
                     if sorted(json.loads(old_row['centre_ids'])) == sorted_ids:
@@ -1490,9 +1492,9 @@ def share_link_create():
         if not token:
             token = secrets.token_urlsafe(8)
             conn.execute(
-                'INSERT INTO share_links (token, label, centre_ids, centre_names, canonical_ids, client_email, client_phone, recommended_ids) VALUES (?,?,?,?,?,?,?,?)',
+                'INSERT INTO share_links (token, label, centre_ids, centre_names, canonical_ids, client_email, client_phone, recommended_ids, price_overrides) VALUES (?,?,?,?,?,?,?,?,?)',
                 (token, label, json.dumps(centre_ids), json.dumps(centre_names), canonical_key, client_email, client_phone,
-                 json.dumps(recommended_ids) if recommended_ids else None)
+                 json.dumps(recommended_ids) if recommended_ids else None, price_overrides)
             )
         else:
             updates = []
@@ -1689,6 +1691,30 @@ def _load_centres_for_compare(conn, hubble_ids):
     return centres
 
 
+def _parse_office_picks(raw):
+    """Offices the team ticked on the map -- {centre name: [[desks,
+    desks_max, £/month], ...]}, as a JSON string or already-parsed dict --
+    into a link's price_overrides JSON (whole-office prices, cheapest
+    first). None when there are no usable picks."""
+    try:
+        picked = json.loads(raw) if isinstance(raw, str) else (raw or {})
+        overrides = {}
+        for cname, offices in (picked.items() if isinstance(picked, dict) else []):
+            opts = [{'desks': int(o[0]), 'desks_max': int(o[1]), 'amount': int(o[2]), 'office': True, 'note': ''}
+                    for o in offices if isinstance(o, list) and len(o) >= 3]
+            if opts:
+                overrides[str(cname)] = sorted(opts, key=lambda o: o['amount'])
+        return json.dumps(overrides, sort_keys=True) if overrides else None
+    except (ValueError, TypeError):
+        return None
+
+def _canonical_with_picks(canonical_key, price_overrides):
+    # A different office selection is a different proposal -- never change
+    # the prices on a link that may already have been sent
+    if price_overrides:
+        return canonical_key + '|offices:' + hashlib.sha1(price_overrides.encode()).hexdigest()[:12]
+    return canonical_key
+
 @app.route('/compare')
 def compare_direct():
     """Entry point from map — ?ids=hubble_id1,hubble_id2&names=name1,name2[&client=ClientName].
@@ -1703,20 +1729,7 @@ def compare_direct():
     recommended_ids_param = request.args.get('recommended_ids', '').strip()
     if not ids_param:
         return 'No space IDs provided', 400
-    # Offices the team ticked on the map: {centre name: [[desks, desks_max,
-    # £/month], ...]} -> this link's own prices, as whole-office prices
-    price_overrides = None
-    try:
-        picked = json.loads(request.args.get('offices') or '{}')
-        overrides = {}
-        for cname, offices in (picked.items() if isinstance(picked, dict) else []):
-            opts = [{'desks': int(o[0]), 'desks_max': int(o[1]), 'amount': int(o[2]), 'office': True, 'note': ''}
-                    for o in offices if isinstance(o, list) and len(o) >= 3]
-            if opts:
-                overrides[str(cname)] = sorted(opts, key=lambda o: o['amount'])
-        price_overrides = json.dumps(overrides, sort_keys=True) if overrides else None
-    except (ValueError, TypeError):
-        price_overrides = None
+    price_overrides = _parse_office_picks(request.args.get('offices'))
 
     hubble_ids = [i.strip() for i in ids_param.split(',') if i.strip()]
     names      = [urllib.parse.unquote(n) for n in names_param.split(',') if n.strip()]
@@ -1728,11 +1741,7 @@ def compare_direct():
 
         # Reuse an existing share_link with the same set of space IDs
         # Use a canonical key (sorted, pipe-separated) to match without scanning all rows
-        canonical_key = '|'.join(sorted_ids)
-        if price_overrides:
-            # A different office selection is a different proposal -- never
-            # change the prices on a link that may already have been sent
-            canonical_key += '|offices:' + hashlib.sha1(price_overrides.encode()).hexdigest()[:12]
+        canonical_key = _canonical_with_picks('|'.join(sorted_ids), price_overrides)
         token = None
         existing_label = None
         row = conn.execute(

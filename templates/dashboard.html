@@ -386,10 +386,12 @@ const __baseUrl = '{{ base_url }}';
 let currentPanelToken = null;
 let selectedCentres = []; // [{id, name}]
 let importedRecommendedIds = []; // resolved centre ids flagged as "recommended" from an imported map link
+let importedOffices = null;       // offices ticked on the map (raw JSON from the link's offices= param)
 
 function openCreateModal() {
   selectedCentres = [];
   importedRecommendedIds = [];
+  importedOffices = null;
   document.getElementById('sl-label').value = '';
   document.getElementById('sl-email').value = '';
   document.getElementById('sl-phone').value = '';
@@ -425,6 +427,7 @@ async function parseMapUrl(url, explicit=false) {
     ids = idsParam.split(',').map(s=>s.trim()).filter(Boolean);
     names = namesParam ? namesParam.split(',').map(s=>decodeURIComponent(s).trim()) : [];
     recIds = _parseRecommendedIdsParam(u.searchParams.get('recommended_ids'));
+    importedOffices = u.searchParams.get('offices') || null;
   } catch(e) {
     // Try to extract ids= from raw string
     const m = url.match(/ids=([^&]+)/);
@@ -434,6 +437,8 @@ async function parseMapUrl(url, explicit=false) {
     if(n) names = n[1].split(',').map(s=>decodeURIComponent(s));
     const r = url.match(/recommended_ids=([^&\s]+)/);
     if(r) recIds = _parseRecommendedIdsParam(decodeURIComponent(r[1]));
+    const o = url.match(/offices=([^&\s]+)/);
+    importedOffices = o ? decodeURIComponent(o[1]) : null;
   }
   if(!ids.length) return;
 
@@ -551,6 +556,7 @@ function createLink() {
       client_email: document.getElementById('sl-email').value.trim(),
       client_phone: document.getElementById('sl-phone').value.trim(),
       recommended_ids: importedRecommendedIds,
+      offices: importedOffices,
     })
   })
   .then(r => r.json())
@@ -633,9 +639,10 @@ async function quickRegister() {
   if (!url) { alert('Paste the map link first.'); return; }
 
   // Parse ids, names and recommended flags from the URL
-  let ids = [], names = [], recIds = [];
+  let ids = [], names = [], recIds = [], offices = null;
   try {
     const u = new URL(url);
+    offices = u.searchParams.get('offices') || null;
     const idsP = u.searchParams.get('ids');
     const namesP = u.searchParams.get('names');
     if (idsP) ids = idsP.split(',').map(s=>s.trim()).filter(Boolean);
@@ -648,6 +655,8 @@ async function quickRegister() {
     if (n) names = n[1].split(',').map(s=>decodeURIComponent(s));
     const r = url.match(/recommended_ids=([^&\s]+)/);
     if (r) recIds = _parseRecommendedIdsParam(decodeURIComponent(r[1]));
+    const o = url.match(/offices=([^&\s]+)/);
+    if (o) offices = decodeURIComponent(o[1]);
   }
 
   if (!ids.length) { alert('Could not find space IDs in the link. Make sure you paste the full map link.'); return; }
@@ -666,6 +675,7 @@ async function quickRegister() {
         label: label || names.slice(0,2).join(', ') || 'Map link',
         client_email: email || null,
         recommended_ids: recIds,
+        offices: offices,
         client_phone: phone || null
       })
     });
