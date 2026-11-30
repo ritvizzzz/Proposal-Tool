@@ -1097,6 +1097,9 @@ def api_map_data():
     base = _base_url()
     with get_db() as conn:
         centres = conn.execute('SELECT * FROM centres ORDER BY name').fetchall()
+        # For the team picking buildings on the map -- client proposal pages
+        # never read this
+        avail = availability.summaries(conn)
         result = []
         for c in centres:
             cid = c['id']
@@ -1110,6 +1113,7 @@ def api_map_data():
             ]
             entry = dict(c)
             entry['photos'] = photos
+            entry['availability'] = avail.get(cid)
             result.append(entry)
     resp = jsonify(result)
     resp.headers['Access-Control-Allow-Origin'] = '*'

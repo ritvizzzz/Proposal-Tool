@@ -587,3 +587,51 @@ def store_manual(get_db, operator, prefixes, units, aliases=None):
                      "VALUES (?,?,1,?,?,'manual load -- not refreshed automatically')",
                      (operator, now, len(units), matched))
     return {'operator': operator, 'units': len(units), 'matched': matched}
+
+# Operators loaded by hand via store_manual (operator key -> centre name prefixes)
+MANUAL_OPERATORS = {'ourspace': ['our space'], 'trampery': ['the trampery']}
+
+_SOURCE_LABELS = {'workspace': 'Workspace', 'oneder': 'Oneder', 'oru': 'Oru Space', 'spacemade': 'Spacemade',
+                  'vallist': 'Vallist', 'workpad': 'WorkPad', 'mindspace': 'Mindspace', 'rivvia': 'Rivvia',
+                  'ourspace': 'Our Space', 'trampery': 'The Trampery', 'hubble': 'Hubble'}
+
+def summaries(conn):
+    """Per centre, for the team choosing buildings (never shown to clients):
+    state 'available' (with counts/desks/from-price), 'none' (its source was
+    checked and lists nothing free) or 'unknown' (no readable source)."""
+    runs = {r['operator']: dict(r) for r in conn.execute('SELECT * FROM availability_runs').fetchall()}
+    agg = {}
+    for r in conn.execute('''SELECT centre_id, operator, desks, desks_max, price_month, status, fetched_at
+                             FROM centre_availability WHERE centre_id IS NOT NULL''').fetchall():
+        a = agg.setdefault(r['centre_id'], {'now': 0, 'soon': 0, 'desks': [], 'prices': [], 'op': r['operator'],
+                                            'checked': r['fetched_at']})
+        a['now' if r['status'] == 'available' else 'soon'] += 1
+        if r['desks']:
+            a['desks'] += [r['desks'], r['desks_max'] or r['desks']]
+        if r['price_month']:
+            a['prices'].append(r['price_month'])
+    connected = {k: p for k, (_, p) in OPERATOR_SOURCES.items()}
+    connected.update(MANUAL_OPERATORS)
+    out = {}
+    for c in conn.execute('SELECT id, name, hubble_id, website FROM centres').fetchall():
+        name = (c['name'] or '').lower()
+        a = agg.get(c['id'])
+        if a:
+            out[c['id']] = {'state': 'available', 'now': a['now'], 'soon': a['soon'],
+                            'desks_min': min(a['desks']) if a['desks'] else None,
+                            'desks_max': max(a['desks']) if a['desks'] else None,
+                            'price_from': min(a['prices']) if a['prices'] else None,
+                            'source': _SOURCE_LABELS.get(a['op'], a['op']), 'checked': a['checked'][:10]}
+            continue
+        op = next((k for k, prefs in connected.items() if any(name.startswith(p) for p in prefs)), None)
+        if op and runs.get(op, {}).get('ok'):
+            out[c['id']] = {'state': 'none', 'source': _SOURCE_LABELS.get(op, op), 'checked': runs[op]['last_run'][:10]}
+        elif op:
+            out[c['id']] = {'state': 'unknown', 'note': "operator's availability source failed to refresh"}
+        elif any(name.startswith(p) for p in SHEET_OPERATOR_PREFIXES):
+            out[c['id']] = {'state': 'unknown', 'note': "operator's availability sheet isn't connected yet"}
+        elif (c['hubble_id'] or 'hubblehq.com/office-space/' in (c['website'] or '')) and runs.get('hubble', {}).get('ok'):
+            out[c['id']] = {'state': 'none', 'source': 'Hubble', 'checked': runs['hubble']['last_run'][:10]}
+        else:
+            out[c['id']] = {'state': 'unknown', 'note': 'no availability source for this centre'}
+    return out
