@@ -203,6 +203,9 @@ def fetch_workpad():
     ws = next(w for w in wb.worksheets if w.sheet_state == 'visible')
     return _parse_table_sheet(ws)
 
+# Buildings Workspace's own availability site leaves out (its EXCLUDED_BUILDINGS)
+WORKSPACE_EXCLUDED = ('One Castle Lane', '338 Goswell Road', 'Havelock Terrace', 'Peer House')
+
 def fetch_workspace():
     pw = _cfg('workspace_password')
     s = requests.Session()
@@ -218,6 +221,8 @@ def fetch_workspace():
     units = []
     for r in rows[1:]:
         g = lambda name: r[col[name]] if name in col else None
+        if any(x in str(g('Property') or '') for x in WORKSPACE_EXCLUDED):
+            continue
         utype = str(g('Unit Types') or '').lower()
         if not any(t in utype for t in ('office', 'studio', 'managed')):
             continue  # storage, workshops etc.
@@ -313,7 +318,7 @@ ALIASES = {
     'spacemade': {'hale house 76': 'Spacemade - Hale House 76 Portland Place',
                   'hale house 42': 'Spacemade - Hale House 42 Portland Place'},
     # Our address for Canalot has no street/postcode, so it ties with its W10 neighbours
-    'workspace': {'canalot': 'Workspace - Canalot Studios'},
+    'workspace': {'canalot': 'Workspace - Canalot Studios', 'evergreen studios': 'Evergreen Studios'},
 }
 
 def match_centre(building, candidates, brand_words=(), aliases=None):
@@ -330,6 +335,12 @@ def match_centre(building, candidates, brand_words=(), aliases=None):
     pcs = _postcodes(building)
     if pcs:
         hits = [c for c in candidates if pcs & _postcodes(c['address'])]
+        if len(hits) > 1:
+            # Same building listed twice ("Pill Box" and "Pill Box (9-Seater
+            # Office)") -- the units belong on the main listing
+            plain = [c for c in hits if '(' not in c['name']]
+            if len(plain) == 1:
+                return plain[0]['id']
         if len(hits) == 1:
             return hits[0]['id']
         if hits:
@@ -405,6 +416,9 @@ def refresh_operator(get_db, key):
     with get_db() as conn:
         cands = [dict(r) for r in conn.execute('SELECT id, name, address FROM centres').fetchall()
                  if any((r['name'] or '').lower().startswith(p) for p in prefixes)]
+        alias_names = set((ALIASES.get(key) or {}).values())
+        cands += [dict(r) for r in conn.execute('SELECT id, name, address FROM centres').fetchall()
+                  if r['name'] in alias_names and r['id'] not in {c['id'] for c in cands}]
         brand_words = {w for p in prefixes for w in _words(p)}
         conn.execute('DELETE FROM centre_availability WHERE operator=?', (key,))
         matched = 0
