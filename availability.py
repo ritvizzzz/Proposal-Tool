@@ -296,6 +296,83 @@ OPERATOR_SOURCES = {
 }
 
 
+# ── Platform fallback ───────────────────────────────────────────────────────
+# For centres whose operator isn't in SHEET_OPERATOR_PREFIXES. Priority is
+# OfficeHub, Hubble, Instant Offices -- but OfficeHub (Vercel bot checkpoint)
+# and Instant Offices (Incapsula) refuse scripted requests, so Hubble is the
+# only platform read today.
+
+# Every operator that has its own availability source -- connected or not
+# (LABS, Purpose, x+why: SharePoint login; Techspace, Uncommon: password /
+# bot walls). Their centres never use platform data.
+SHEET_OPERATOR_PREFIXES = ['workspace -', 'oneder', 'oru space', 'spacemade', 'vallist', 'workpad', 'mindspace',
+                           'rivvia', 'our space', 'the trampery', 'labs', 'purpose', 'x+why', 'techspace', 'uncommon']
+
+def _hubble_units(hubble_id):
+    """Published price plans on a live Hubble listing; [] if it's gone."""
+    r = requests.get(f'https://hubblehq.com/office-space/{hubble_id}/', headers=UA, timeout=30)
+    if r.status_code != 200:
+        return []
+    m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', r.text, re.S)
+    if not m:
+        return []
+    building = (json.loads(m.group(1)).get('props', {}).get('pageProps', {}).get('building') or {})
+    if str(building.get('id', hubble_id)) != str(hubble_id):
+        return []  # redirected to a different listing
+    units = []
+    today = datetime.now(timezone.utc).strftime('%Y-%m-%d')
+    for pp in building.get('pricePlans') or []:
+        if pp.get('status') != 'published' or pp.get('archivedAt') or pp.get('deletedAt') or not pp.get('price'):
+            continue
+        desks = pp.get('desksAvailable') or pp.get('capacity')
+        when = (pp.get('availableFrom') or '')[:10]
+        later = bool(when) and when > today
+        term = pp.get('minMonthsTerm')
+        units.append({'unit': f"{desks}-desk {str(pp.get('seatingConfig') or 'office').replace('-', ' ')}",
+                      'desks': int(desks) if desks else None, 'desks_max': None,
+                      'sqft': int(pp['sqft']) if pp.get('sqft') else None,
+                      'price_month': int(round(float(pp['price']))),
+                      'status': 'soon' if later else 'available',
+                      'available_from': datetime.strptime(when, '%Y-%m-%d').strftime('%d %b %Y') if later else None,
+                      'product': f'min {term} months' if term else None})
+    return units
+
+def refresh_hubble(get_db, pause=1.0):
+    """Hubble listings for every centre not covered by an operator source."""
+    now = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
+    with get_db() as conn:
+        covered = {r[0] for r in conn.execute("SELECT DISTINCT centre_id FROM centre_availability "
+                                              "WHERE source IN ('operator', 'manual') AND centre_id IS NOT NULL")}
+        todo = []
+        for r in conn.execute('SELECT id, name, hubble_id, website FROM centres').fetchall():
+            if r['id'] in covered or any((r['name'] or '').lower().startswith(p) for p in SHEET_OPERATOR_PREFIXES):
+                continue
+            hid = (r['hubble_id'] or '').strip()
+            if not hid:
+                m = re.search(r'hubblehq\.com/office-space/(\d+)', r['website'] or '')
+                hid = m.group(1) if m else ''
+            if hid.isdigit():
+                todo.append((r['id'], hid))
+    rows, failed = [], 0
+    for cid, hid in todo:
+        try:
+            for u in _hubble_units(hid):
+                rows.append((cid, hid, u))
+        except Exception:
+            failed += 1
+        time.sleep(pause)
+    if todo and failed > len(todo) / 2:
+        raise RuntimeError(f"Hubble failed for {failed} of {len(todo)} listings -- keeping last week's data")
+    with get_db() as conn:
+        conn.execute("DELETE FROM centre_availability WHERE operator='hubble'")
+        for cid, hid, u in rows:
+            conn.execute("""INSERT INTO centre_availability (operator, centre_id, building, unit, desks, desks_max,
+                            sqft, price_month, status, available_from, product, source, fetched_at)
+                            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                         ('hubble', cid, f'hubble:{hid}', u['unit'], u['desks'], u['desks_max'], u['sqft'],
+                          u['price_month'], u['status'], u['available_from'], u['product'], 'hubble', now))
+    return {'listings_checked': len(todo), 'units': len(rows), 'centres': len({r[0] for r in rows}), 'failed': failed}
+
 # ── Matching units to centres ───────────────────────────────────────────────
 
 _STOP = {'london', 'the', 'and', 'street', 'road', 'st', 'rd', 'house', 'floor', 'of', 'uk', 'office', 'offices',
@@ -405,8 +482,22 @@ def init_schema(conn):
 def refresh_operator(get_db, key):
     """Re-fetch one operator; replaces its rows only if the fetch succeeded,
     so a broken source keeps last week's data instead of going blank."""
-    fetcher, prefixes = OPERATOR_SOURCES[key]
     now = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
+    if key == 'hubble':
+        try:
+            res = refresh_hubble(get_db)
+        except Exception as e:
+            with get_db() as conn:
+                conn.execute("INSERT OR REPLACE INTO availability_runs (operator, last_run, ok, units, matched, error) "
+                             "VALUES ('hubble', ?, 0, COALESCE((SELECT units FROM availability_runs WHERE operator='hubble'), 0), "
+                             "COALESCE((SELECT matched FROM availability_runs WHERE operator='hubble'), 0), ?)", (now, str(e)[:500]))
+            return {'operator': 'hubble', 'ok': False, 'error': str(e)}
+        with get_db() as conn:
+            conn.execute("INSERT OR REPLACE INTO availability_runs (operator, last_run, ok, units, matched, error) "
+                         "VALUES ('hubble', ?, 1, ?, ?, ?)", (now, res['units'], res['units'],
+                         f"info: {res['centres']} centres from {res['listings_checked']} listings checked"))
+        return {'operator': 'hubble', 'ok': True, **res}
+    fetcher, prefixes = OPERATOR_SOURCES[key]
     try:
         units = fetcher()
     except Exception as e:
@@ -444,7 +535,8 @@ def _due_operators(get_db, ok_age_days=7, failed_age_days=1):
         rows = {r['operator']: dict(r) for r in conn.execute('SELECT * FROM availability_runs').fetchall()}
     now = datetime.now(timezone.utc).timestamp()
     due = []
-    for key in OPERATOR_SOURCES:
+    # Platforms run after the operators, since they skip centres an operator covers
+    for key in list(OPERATOR_SOURCES) + ['hubble']:
         r = rows.get(key)
         if not r:
             due.append(key)
@@ -463,7 +555,7 @@ def refresh_due(get_db):
 
 def refresh_all(get_db):
     out = []
-    for key in OPERATOR_SOURCES:
+    for key in list(OPERATOR_SOURCES) + ['hubble']:
         out.append(refresh_operator(get_db, key))
         time.sleep(1)
     return out
