@@ -48,8 +48,11 @@ def _num(v):
         return None
     if isinstance(v, (int, float)):
         return float(v)
-    m = re.search(r'\d[\d,]*\.?\d*', str(v))
-    return float(m.group(0).replace(',', '')) if m else None
+    m = re.search(r'(\d[\d,]*\.?\d*)\s*(k\b)?', str(v), re.I)
+    if not m:
+        return None
+    n = float(m.group(1).replace(',', ''))
+    return n * 1000 if m.group(2) else n  # "5.5k" = 5,500
 
 def _desk_range(v):
     nums = [float(x) for x in re.findall(r'\d+(?:\.\d+)?', str(v or ''))[:2]]
@@ -62,6 +65,15 @@ def _desk_range(v):
 _GONE = ('occupied', 'under offer', 'not available', 'let ', 'reserved', 'taken', 'no -', 'sold', 'unavailable')
 _NOW = ('now', 'immediate', 'available now', 'yes', 'vacant', 'available')
 
+_WHEN = re.compile(r'\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b'
+                   r'|\b(?:\d{1,2}(?:st|nd|rd|th)?\s+)?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?'
+                   r'(?:\s+\d{4}|\s+\d{2}\b)?|\bq[1-4](?:\s+\d{4})?\b|\btbc\b', re.I)
+
+def _short_when(text):
+    """'February 2027 earliest - recurring bookings (names...)' -> 'February 2027'."""
+    m = _WHEN.search(str(text or ''))
+    return m.group(0).strip() if m else None
+
 def _status(v):
     """('available' | 'soon' | None-for-not-available, available_from text)."""
     t = str(v or '').strip()
@@ -71,15 +83,14 @@ def _status(v):
     if any(g in low + ' ' for g in _GONE) and 'soon' not in low:
         return None, None
     if 'soon' in low:
-        rest = re.sub(r'(?i)available\s*soon', '', t).strip(' -–:')
-        return 'soon', rest or None
+        return 'soon', _short_when(re.sub(r'(?i)available\s*soon', '', t))
     if low in _NOW or low.startswith(('now', 'immediate', 'yes', 'available')):
         return 'available', None
     if isinstance(v, datetime):
         return 'soon', v.strftime('%d %b %Y')
     # A date or month ("March 2027", "16.04.27", "Jan 2027") = available from then
-    if re.search(r'\d|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|tbc', low):
-        return 'soon', t
+    if _short_when(t):
+        return 'soon', _short_when(t)
     return None, None
 
 def _unit(building, unit, desks, sqft, price, avail, product=None):
@@ -88,7 +99,10 @@ def _unit(building, unit, desks, sqft, price, avail, product=None):
     if not status or not price_v:
         return None
     lo, hi = _desk_range(desks)
-    return {'building': str(building or '').strip(), 'unit': str(unit or '').strip()[:80],
+    if isinstance(unit, float) and unit.is_integer():
+        unit = int(unit)
+    unit = re.sub(r'^(\d+)\.0$', r'\1', str(unit or '').strip())
+    return {'building': str(building or '').strip(), 'unit': unit[:80],
             'desks': lo, 'desks_max': hi, 'sqft': int(_num(sqft)) if _num(sqft) else None,
             'price_month': int(round(price_v)), 'status': status,
             'available_from': avail_from, 'product': (str(product).strip()[:40] if product else None)}
@@ -125,6 +139,9 @@ def _header_map(row):
                 break
     return out
 
+_COWORKING_WORDS = ('hot desk', 'hotdesk', 'day pass', 'dedicated desk', 'fixed desk', 'coworking',
+                    'co-working', 'virtual office', 'membership')
+
 def _parse_table_sheet(ws, context=''):
     """Generic: find the header row (has a price and an availability column),
     read units beneath it. `context` is extra building text (e.g. tab title)."""
@@ -156,6 +173,11 @@ def _parse_table_sheet(ws, context=''):
             last_floor = str(get('floor'))
         unit = get('unit')
         if unit and 'sum of' in str(unit).lower():
+            continue
+        # Coworking products some sheets list alongside offices (Oru: "Hot
+        # Desk", "Day Pass") -- not offices, and priced per person/day
+        row_text = ' '.join(str(c) for c in r if c).lower()
+        if any(w in row_text for w in _COWORKING_WORDS):
             continue
         sqft = get('sqft')
         if 'sqft' in hdr and 'm2' in str(rows[start - 1][hdr['sqft']] or '').lower() and _num(sqft):
