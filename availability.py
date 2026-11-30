@@ -325,7 +325,10 @@ def _hubble_units(hubble_id):
     units = []
     today = datetime.now(timezone.utc).strftime('%Y-%m-%d')
     for pp in building.get('pricePlans') or []:
-        if pp.get('status') != 'published' or pp.get('archivedAt') or pp.get('deletedAt') or not pp.get('price'):
+        # Hubble's own page lists published plans even when they carry an
+        # archivedAt date (Hackney Downs: 35 offices shown, 33 'archived'),
+        # so only deleted or unpublished ones are left out.
+        if pp.get('status') != 'published' or pp.get('deletedAt') or not pp.get('price'):
             continue
         desks = pp.get('desksAvailable') or pp.get('capacity')
         when = (pp.get('availableFrom') or '')[:10]
