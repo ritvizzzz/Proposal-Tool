@@ -1100,9 +1100,18 @@ def api_map_data():
         # For the team picking buildings on the map -- client proposal pages
         # never read this
         avail = availability.summaries(conn)
+        avail_units = availability.map_units(conn)
+        # "The Trampery Tottenham (5-Seater Office, 193 sqft)" is one office
+        # of "The Trampery Tottenham" listed as its own centre -- keep it out
+        # of the map when the main listing exists at the same address (it
+        # stays in the tool, so proposals already using it still work).
+        main_listings = {(c['name'].lower(), (c['address'] or '').lower()) for c in centres if '(' not in (c['name'] or '')}
         result = []
         for c in centres:
             cid = c['id']
+            if '(' in (c['name'] or '') and (re.sub(r'\s*\(.*$', '', c['name']).lower(),
+                                             (c['address'] or '').lower()) in main_listings:
+                continue
             imgs = conn.execute(
                 'SELECT filename FROM centre_images WHERE centre_id=? ORDER BY is_primary DESC, sort_order',
                 (cid,)).fetchall()
@@ -1114,6 +1123,7 @@ def api_map_data():
             entry = dict(c)
             entry['photos'] = photos
             entry['availability'] = avail.get(cid)
+            entry['availability_units'] = avail_units.get(cid, [])
             result.append(entry)
     resp = jsonify(result)
     resp.headers['Access-Control-Allow-Origin'] = '*'

@@ -231,6 +231,9 @@ def fetch_workspace():
                   g('Reference'), None, g('Sq. Ft.'), g('ASK NetRSC PCM'),
                   str(g('Available Text') or '').replace('***', '').strip(), g('Unit Types'))
         if u:
+            if u['sqft']:
+                # Workspace's own site estimates desks as sq ft / 60 to sq ft / 40
+                u['desks'], u['desks_max'] = max(1, round(u['sqft'] / 60)), max(1, round(u['sqft'] / 40))
             units.append(u)
     return units
 
@@ -634,4 +637,15 @@ def summaries(conn):
             out[c['id']] = {'state': 'none', 'source': 'Hubble', 'checked': runs['hubble']['last_run'][:10]}
         else:
             out[c['id']] = {'state': 'unknown', 'note': 'no availability source for this centre'}
+    return out
+
+def map_units(conn):
+    """Per centre, the offices free now or soon as [desks_min, desks_max,
+    price_month, now(1/0)] -- what the map's desk-size filter and office
+    prices use (team view only)."""
+    out = {}
+    for r in conn.execute('''SELECT centre_id, desks, desks_max, price_month, status FROM centre_availability
+                             WHERE centre_id IS NOT NULL AND desks IS NOT NULL AND price_month IS NOT NULL''').fetchall():
+        out.setdefault(r['centre_id'], []).append(
+            [r['desks'], r['desks_max'] or r['desks'], r['price_month'], 1 if r['status'] == 'available' else 0])
     return out
