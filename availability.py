@@ -27,7 +27,12 @@ UA = {'User-Agent': 'Mozilla/5.0'}
 # broker-only sheets and portals. Keys: <operator>_sheet (Google Sheet id),
 # mindspace_url, rivvia_url, workspace_password.
 def _cfg(key):
-    val = json.loads(os.environ.get('AVAILABILITY_CONFIG') or '{}').get(key)
+    raw = (os.environ.get('AVAILABILITY_CONFIG') or '{}').strip()
+    try:
+        val = json.loads(raw).get(key)
+    except (ValueError, AttributeError):
+        raise RuntimeError('AVAILABILITY_CONFIG is not valid JSON -- the value must start with { and end '
+                           'with }, with no quotes around it')
     if not val:
         raise RuntimeError(f'{key} not set in AVAILABILITY_CONFIG')
     return val
