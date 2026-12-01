@@ -596,7 +596,11 @@ def _due_operators(get_db, ok_age_days=7, failed_age_days=1):
             due.append(key)
             continue
         age = now - datetime.strptime(r['last_run'], '%Y-%m-%d %H:%M:%S').replace(tzinfo=timezone.utc).timestamp()
-        if age > (ok_age_days if r['ok'] else failed_age_days) * 86400:
+        # Hubble listings change often, so it's checked daily; operators weekly
+        ok_days = 1 if key == 'hubble' else ok_age_days
+        # a little slack so a run that finished slightly later than yesterday's
+        # still counts as due on the next 6-hourly check
+        if age > (ok_days if r['ok'] else failed_age_days) * 86400 - 3 * 3600:
             due.append(key)
     return due
 
