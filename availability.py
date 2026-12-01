@@ -240,6 +240,14 @@ def fetch_workspace():
     rows = list(ws.iter_rows(values_only=True))
     h = [str(c or '') for c in rows[0]]
     col = {name: h.index(name) for name in h}
+    # Their site's hand-set £/sq ft and gross prices for a few units (kept in
+    # the page's code, not the spreadsheet)
+    page = s.get('https://workspaceavailability.netlify.app/', timeout=30).text
+    def _table(name):
+        m = re.search(r'const ' + name + r'\s*=\s*\{(.*?)\}', page, re.S)
+        return {k.upper(): float(v) for k, v in re.findall(r"'([^']+)'\s*:\s*([\d.]+)", m.group(1))} if m else {}
+    psf = {**_table('FURNISHED_PSF_RATES'), **_table('FIXED_SQFT_RATES')}
+    gross = _table('UNFURNISHED_GROSS_PCM')
     units = []
     for r in rows[1:]:
         g = lambda name: r[col[name]] if name in col else None
@@ -248,9 +256,27 @@ def fetch_workspace():
         utype = str(g('Unit Types') or '').lower()
         if not any(t in utype for t in ('office', 'studio', 'managed')):
             continue  # storage, workshops etc.
+        # List price exactly as Workspace's site shows it: rent plus monthly
+        # business rates for Unfurnished ("Fixed") units; £/sq ft units at
+        # their agreed rate; Furnished (managed) units are "on application"
+        ref = str(g('Reference') or '').strip().upper()
+        scheme = str(g('Pricing Scheme') or '').strip()
+        sqft, rates = _num(g('Sq. Ft.')) or 0, _num(g('Rates Payable')) or 0
+        if ref in psf:
+            price = round(psf[ref] * sqft / 12)
+        elif ref in gross:
+            price = gross[ref]
+        elif any(re.search('managed', str(v or ''), re.I) for v in (scheme, g('Unit Types'))) \
+                or re.search(r'reserved\s+for\s+managed\s+solution', str(g('Comments') or ''), re.I):
+            continue
+        else:
+            price = _num(g('ASK NetRSC PCM')) or 0
+            fixed = re.search(r'\bfixed\b', scheme, re.I) and 'short term office space' not in utype
+            if price > 0 and rates > 0 and (fixed or re.search(r'\bspace\b|report\s*pricing', scheme, re.I) or not scheme):
+                price = round(price + rates / 12)
         u = _unit(' '.join(str(x) for x in (g('Property'), g('Address 1 (Property) (Property)'),
                                             g('Postal Code (Property) (Property)')) if x),
-                  g('Reference'), None, g('Sq. Ft.'), g('ASK NetRSC PCM'),
+                  g('Reference'), None, g('Sq. Ft.'), price,
                   str(g('Available Text') or '').replace('***', '').strip(), g('Unit Types'))
         if u:
             if u['sqft']:
