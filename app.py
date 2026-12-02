@@ -1619,7 +1619,22 @@ def _load_centres_for_compare(conn, hubble_ids):
     rows = conn.execute(f'SELECT * FROM centres WHERE hubble_id IN ({ph})', hubble_ids).fetchall()
     # Key by hubble_id — reliable here since every matched row's hubble_id is
     # non-null (that's what the WHERE clause just matched on).
-    centre_map = {r['hubble_id']: dict(r) for r in rows}
+    # Several rows can share one hubble_id -- the main listing plus bracketed
+    # per-office duplicates ("WeWork - 30 Churchill Place (8-Seater Office)").
+    # Always use the main listing (no bracket); its name is what the map sent
+    # and what any office picks are keyed by.
+    # The main listing may carry the Hubble id only in its website link
+    # (hubble_id left empty), so look there too.
+    rows = [dict(r, _by_id=1) for r in rows] + [
+        dict(r, hubble_id=h, _by_id=0) for h in hubble_ids if h.isdigit()
+        for r in conn.execute("SELECT * FROM centres WHERE (hubble_id IS NULL OR hubble_id='') AND website LIKE ?",
+                              (f'%hubblehq.com/office-space/{h}/%',)).fetchall()]
+    centre_map = {}
+    # last one wins: a main listing beats a bracketed one; then a real
+    # hubble_id match beats a website-only match
+    for r in sorted(rows, key=lambda r: ('(' not in (r['name'] or ''), r['_by_id'], r['id'] or 0)):
+        r.pop('_by_id')
+        centre_map[r['hubble_id']] = r
     # Also try by DB id for any that didn't match by hubble_id — centres added
     # since the last Hubble import (or without one at all) have no hubble_id,
     # so they're only reachable this way. Key these by the *requested* id
