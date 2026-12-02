@@ -3661,11 +3661,36 @@ def _run_availability(fn, *args):
     finally:
         _availability_running.release()
 
+def _hubble_due():
+    """Hubble runs every morning at 6am London: due once it's past 6am and the
+    last run started before that (also catches up after a restart). A failed
+    run is retried 3 hours later."""
+    now = datetime.now(_LONDON_TZ)
+    with get_db() as conn:
+        r = conn.execute("SELECT last_run, ok FROM availability_runs WHERE operator='hubble'").fetchone()
+    if not r:
+        return True
+    last = datetime.strptime(r['last_run'], '%Y-%m-%d %H:%M:%S').replace(tzinfo=_dt_timezone.utc).astimezone(_LONDON_TZ)
+    six_am = now.replace(hour=6, minute=0, second=0, microsecond=0)
+    if now >= six_am and last < six_am:
+        return True
+    return not r['ok'] and (now - last).total_seconds() > 3 * 3600
+
 def _availability_loop():
     time.sleep(120)  # let the app finish starting up first
+    last_ops = 0
     while True:
-        _run_availability(availability.refresh_due)
-        time.sleep(6 * 60 * 60)
+        # Operator sheets: weekly (checked every 6 hours)
+        if time.time() - last_ops > 6 * 60 * 60:
+            _run_availability(availability.refresh_due)
+            last_ops = time.time()
+        # Hubble: every morning at 6am London
+        try:
+            if _hubble_due():
+                _run_availability(lambda gdb: [availability.refresh_operator(gdb, 'hubble')])
+        except Exception as e:
+            print(f'[availability] hubble schedule: {e}')
+        time.sleep(10 * 60)
 
 threading.Thread(target=_availability_loop, daemon=True).start()
 
