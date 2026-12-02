@@ -619,17 +619,22 @@ body { font-family: 'Plus Jakarta Sans', sans-serif; background: #F7F8FC; color:
             /desk/month for {{ o.desks }} desks
           {%- endif -%}
         {%- endmacro %}
+        {# An office picked on the map that opens up later: "Available from 1 Jan 2027" #}
+        {% macro option_note(o) -%}
+          {%- if o.office -%}<span style="font-size:12px;font-weight:700;color:#B45309;white-space:nowrap">· {{ o.note }}</span>
+          {%- else -%}<span style="font-size:11px;color:#9CA3AF">({{ o.note }})</span>{%- endif -%}
+        {%- endmacro %}
         {% if c.price_from %}
         <div class="card-price-row">
           <div class="card-meta" style="display:flex;flex-direction:column;gap:2px">
             <div style="display:flex;align-items:baseline;gap:4px;flex-wrap:wrap">
               <span class="meta-value price">£{{ '{:,}'.format(c.price_from) if c.price_options and c.price_from is number else c.price_from }}</span><span class="price-suffix">{% if c.price_options %}{{ option_suffix(c.price_options[0]) }}{% else %}/desk/month{% endif %}</span>
-              {% if c.price_options and c.price_options[0].note %}<span style="font-size:11px;color:#9CA3AF">({{ c.price_options[0].note }})</span>{% endif %}
+              {% if c.price_options and c.price_options[0].note %}{{ option_note(c.price_options[0]) }}{% endif %}
             </div>
             {% for o in (c.price_options or [])[1:] %}
             <div style="display:flex;align-items:baseline;gap:4px;flex-wrap:wrap">
               <span class="meta-value price">£{{ '{:,}'.format(o.amount) }}</span><span class="price-suffix">{{ option_suffix(o) }}</span>
-              {% if o.note %}<span style="font-size:11px;color:#9CA3AF">({{ o.note }})</span>{% endif %}
+              {% if o.note %}{{ option_note(o) }}{% endif %}
             </div>
             {% endfor %}
           </div>

@@ -1700,7 +1700,10 @@ def _parse_office_picks(raw):
         picked = json.loads(raw) if isinstance(raw, str) else (raw or {})
         overrides = {}
         for cname, offices in (picked.items() if isinstance(picked, dict) else []):
-            opts = [{'desks': int(o[0]), 'desks_max': int(o[1]), 'amount': int(o[2]), 'office': True, 'note': ''}
+            # optional 4th item: when an office that isn't free yet opens up
+            opts = [{'desks': int(o[0]), 'desks_max': int(o[1]), 'amount': int(o[2]), 'office': True,
+                     'note': ('Available from ' + str(o[3]).strip()[:30]) if len(o) >= 4 and str(o[3] or '').strip()
+                             and str(o[3]).strip().lower() != 'soon' else ('Available soon' if len(o) >= 4 and o[3] else '')}
                     for o in offices if isinstance(o, list) and len(o) >= 3]
             if opts:
                 overrides[str(cname)] = sorted(opts, key=lambda o: o['amount'])
