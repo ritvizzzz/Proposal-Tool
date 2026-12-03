@@ -48,7 +48,20 @@ def _geocode_address(address):
             return float(results[0]['lat']), float(results[0]['lon'])
     except Exception:
         pass
+    # Messy addresses ("89-115 Mare Street E8 3ZD, E8 3ZD") often miss in
+    # Nominatim -- fall back to the postcode, which is precise to a street
+    pcs = re.findall(r'\b([A-Z]{1,2}\d[A-Z\d]?)\s*(\d[A-Z]{2})\b', address.upper())
+    for out, inn in pcs[-1:]:
+        try:
+            r = requests.get(f'https://api.postcodes.io/postcodes/{out}{inn}', timeout=5)
+            res = r.json().get('result') if r.status_code == 200 else None
+            if res and res.get('latitude') is not None:
+                return float(res['latitude']), float(res['longitude'])
+        except Exception:
+            pass
     return None, None
+
+_geocode_tried = set()  # centre ids already looked up this run (sync runs every 5 min)
 
 def init_db():
     with get_db() as conn:
@@ -3612,6 +3625,20 @@ def _run_sheet_sync():
                     used_hubble_ids.add(hid)
                 existing[key] = cur.lastrowid
                 added += 1
+
+    # Centres still without coordinates (their address missed when added)
+    # don't show on any map -- look them up again, once per centre per run
+    with get_db() as conn:
+        geo_todo = [r for r in conn.execute('SELECT id, address FROM centres WHERE lat IS NULL OR lng IS NULL').fetchall()
+                    if r['id'] not in _geocode_tried]
+    for r in geo_todo[:20]:
+        _geocode_tried.add(r['id'])
+        lat, lng = _geocode_address((r['address'] or '').strip())
+        if lat is not None:
+            with get_db() as conn:
+                conn.execute('UPDATE centres SET lat=?, lng=? WHERE id=? AND lat IS NULL', (lat, lng, r['id']))
+            print(f"[sheet-sync] located centre {r['id']} at {lat:.5f},{lng:.5f}")
+        time.sleep(1)  # be polite to Nominatim
 
     # Centres with no photos but a Hubble listing link get that listing's
     # photos -- a batch per cycle so one sync never runs for too long.
