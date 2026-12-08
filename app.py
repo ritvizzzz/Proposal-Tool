@@ -1,4 +1,4 @@
-import os, sqlite3, json, shutil, base64, io, re, secrets, hashlib, urllib.parse, threading, queue, time, csv, unicodedata
+import os, math, sqlite3, json, shutil, base64, io, re, secrets, hashlib, urllib.parse, threading, queue, time, csv, unicodedata
 import requests
 from datetime import datetime, timedelta, timezone as _dt_timezone
 from zoneinfo import ZoneInfo
@@ -32,25 +32,9 @@ def get_db():
     conn.row_factory = sqlite3.Row
     return conn
 
-def _geocode_address(address):
-    """Best-effort lat/lng lookup for a UK address via Nominatim. Returns (lat, lng) or (None, None)."""
-    if not address:
-        return None, None
-    try:
-        r = requests.get(
-            'https://nominatim.openstreetmap.org/search',
-            params={'q': address, 'format': 'json', 'limit': 1, 'countrycodes': 'gb'},
-            headers={'User-Agent': 'myHQ-proposal-tool'},
-            timeout=5,
-        )
-        results = r.json()
-        if results:
-            return float(results[0]['lat']), float(results[0]['lon'])
-    except Exception:
-        pass
-    # Messy addresses ("89-115 Mare Street E8 3ZD, E8 3ZD") often miss in
-    # Nominatim -- fall back to the postcode, which is precise to a street
-    pcs = re.findall(r'\b([A-Z]{1,2}\d[A-Z\d]?)\s*(\d[A-Z]{2})\b', address.upper())
+def _postcode_coords(address):
+    """(lat, lng) of the last UK postcode in an address via postcodes.io, else (None, None)."""
+    pcs = re.findall(r'\b([A-Z]{1,2}\d[A-Z\d]?)\s*(\d[A-Z]{2})\b', (address or '').upper())
     for out, inn in pcs[-1:]:
         try:
             r = requests.get(f'https://api.postcodes.io/postcodes/{out}{inn}', timeout=5)
@@ -60,6 +44,38 @@ def _geocode_address(address):
         except Exception:
             pass
     return None, None
+
+def _geocode_address(address):
+    """Best-effort lat/lng lookup for a UK address. Returns (lat, lng) or (None, None).
+    Nominatim gives the exact building, but matches a street name anywhere in
+    the country ("102 Rookery Court, E10 5FA" landed in Grays, 22 km away) --
+    so the postcode decides when the two are more than 1.5 km apart."""
+    if not address:
+        return None, None
+    nom = (None, None)
+    try:
+        r = requests.get(
+            'https://nominatim.openstreetmap.org/search',
+            params={'q': address, 'format': 'json', 'limit': 1, 'countrycodes': 'gb'},
+            headers={'User-Agent': 'myHQ-proposal-tool'},
+            timeout=5,
+        )
+        results = r.json()
+        if results:
+            nom = (float(results[0]['lat']), float(results[0]['lon']))
+    except Exception:
+        pass
+    # Messy addresses ("89-115 Mare Street E8 3ZD, E8 3ZD") often miss in
+    # Nominatim -- the postcode is precise to a street
+    pc = _postcode_coords(address)
+    if nom[0] is None:
+        return pc
+    if pc[0] is not None:
+        dx = (nom[1] - pc[1]) * math.cos(math.radians(pc[0])) * 111.3
+        dy = (nom[0] - pc[0]) * 111.3
+        if math.hypot(dx, dy) > 1.5:
+            return pc
+    return nom
 
 _geocode_tried = set()  # centre ids already looked up this run (sync runs every 5 min)
 
@@ -273,6 +289,17 @@ def init_db():
                          'BizSpace - Hertfordshire - London Colney': _q((3, 182, 'from 31 Dec 2026'), (4, 169, '')),
                          'BizSpace - Waltham Abbey': _q((4, 195, ''), (5, 191, '')),
                      }),))
+    # migrate: pins that were geocoded to the wrong place (8 Dec 2026), moved
+    # to their postcode. Only while the pin is still the wrong one, so a later
+    # correction isn't undone on restart.
+    with get_db() as conn:
+        for name, bad_lat, lat, lng in [
+            ('Mainyard Studios - Leyton', 51.4770392, 51.557288, -0.011668),   # was Grays
+            ('beyond Paradise, Lambeth', 51.517541, 51.493371, -0.11819),      # was Holborn
+            ('First Base Victoria Ltd', 51.514045, 51.493673, -0.140493),      # was Marble Arch
+        ]:
+            conn.execute('UPDATE centres SET lat=?, lng=?, coordinates=? WHERE name=? AND ABS(lat-?) < 0.0005',
+                         (lat, lng, f'{lng};{lat}', name, bad_lat))
 
 # SSE event broadcast for real-time dashboard
 _sse_queues = []
