@@ -653,9 +653,14 @@ body { font-family: 'Plus Jakarta Sans', sans-serif; background: #F7F8FC; color:
         {# Coworking plans only when the team switched them on for this link
            (links from before the toggle keep showing them); a coworking-only
            space with no office price still shows its plans #}
-        {% if c.coworking_tiers and (link.show_coworking != '0' or not c.price_from) %}
+        {% if c.offices_unavailable %}
+        <div style="display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:700;color:#B45309;background:#FFFBEB;border:1px solid #FDE68A;border-radius:8px;padding:7px 10px;margin:4px 0 8px">
+          <span>🔒</span>Private offices aren't available here at the moment{% if c.coworking_tiers %}, but coworking is{% endif %}
+        </div>
+        {% endif %}
+        {% if c.show_cw %}
         <div class="cow-panel">
-          <div class="cow-panel-head"><span class="ico">🪑</span>Coworking also available</div>
+          <div class="cow-panel-head"><span class="ico">🪑</span>{% if c.offices_unavailable %}Coworking options{% else %}Coworking also available{% endif %}</div>
           <div class="cow-wrap">
             <div class="cow-tiers">
               {% for t in c.coworking_tiers[:3] %}

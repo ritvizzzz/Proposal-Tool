@@ -179,7 +179,7 @@ def init_db():
     # migrate: add new columns to share_links if missing
     with get_db() as conn:
         # price_overrides: per-proposal quoted prices, see _apply_price_overrides
-        for col_def in ['client_email TEXT', 'client_phone TEXT', 'canonical_ids TEXT', 'personalised_message TEXT', 'recommended_ids TEXT', 'price_overrides TEXT', 'show_coworking TEXT']:
+        for col_def in ['client_email TEXT', 'client_phone TEXT', 'canonical_ids TEXT', 'personalised_message TEXT', 'recommended_ids TEXT', 'price_overrides TEXT', 'show_coworking TEXT', 'coworking_modes TEXT']:
             col_name = col_def.split()[0]
             try:
                 conn.execute(f'ALTER TABLE share_links ADD COLUMN {col_name} TEXT')
@@ -1460,6 +1460,7 @@ def share_link_create():
     # Office picks carried on a pasted map link (same as /compare?offices=)
     price_overrides = _parse_office_picks(data.get('offices'))
     show_coworking = _coworking_flag(data.get('coworking'))
+    coworking_modes = _parse_coworking_modes(data.get('cw_modes'))
     sorted_ids = sorted(centre_ids)
 
     with get_db() as conn:
@@ -1485,7 +1486,7 @@ def share_link_create():
                     centre_names.append(fallback_name)
 
         # Reuse existing link with same space set (avoids dashboard duplicates)
-        canonical_key = _canonical_with_picks('|'.join(sorted_ids), price_overrides, show_coworking)
+        canonical_key = _canonical_with_picks('|'.join(sorted_ids), price_overrides, show_coworking, coworking_modes)
         token = None
         row = conn.execute(
             'SELECT token FROM share_links WHERE canonical_ids=? ORDER BY created_at DESC LIMIT 1',
@@ -1506,9 +1507,9 @@ def share_link_create():
         if not token:
             token = secrets.token_urlsafe(8)
             conn.execute(
-                'INSERT INTO share_links (token, label, centre_ids, centre_names, canonical_ids, client_email, client_phone, recommended_ids, price_overrides, show_coworking) VALUES (?,?,?,?,?,?,?,?,?,?)',
+                'INSERT INTO share_links (token, label, centre_ids, centre_names, canonical_ids, client_email, client_phone, recommended_ids, price_overrides, show_coworking, coworking_modes) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
                 (token, label, json.dumps(centre_ids), json.dumps(centre_names), canonical_key, client_email, client_phone,
-                 json.dumps(recommended_ids) if recommended_ids else None, price_overrides, show_coworking)
+                 json.dumps(recommended_ids) if recommended_ids else None, price_overrides, show_coworking, coworking_modes)
             )
         else:
             updates = []
@@ -1740,16 +1741,36 @@ def _parse_office_picks(raw):
     except (ValueError, TypeError):
         return None
 
-def _canonical_with_picks(canonical_key, price_overrides, show_coworking='0'):
+def _canonical_with_picks(canonical_key, price_overrides, show_coworking='0', coworking_modes=None):
     # A different office selection (or coworking choice) is a different
     # proposal -- never change what's on a link that may already be sent
     if price_overrides:
         canonical_key += '|offices:' + hashlib.sha1(price_overrides.encode()).hexdigest()[:12]
+    if coworking_modes:
+        canonical_key += '|cwm:' + hashlib.sha1(coworking_modes.encode()).hexdigest()[:12]
     return canonical_key + '|cowork:' + show_coworking
 
+def _parse_coworking_modes(raw):
+    """Per-space choice from the map's share window, {centre name: '0'|'1'|'only'}
+    -- e.g. a 1-person client: one building's small office, another's
+    coworking only. Returns canonical JSON or None."""
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw) if isinstance(raw, str) else raw
+        modes = {str(k): _coworking_flag(v) for k, v in data.items() if str(k).strip()}
+    except Exception:
+        return None
+    return json.dumps(modes, sort_keys=True) if modes else None
+
 def _coworking_flag(raw):
-    """The team's "show coworking options" toggle -> '1' / '0'."""
-    return '1' if str(raw or '').strip().lower() in ('1', 'true', 'yes', 'on') else '0'
+    """What the client sees: '0' private offices only, '1' offices plus
+    coworking plans, 'only' coworking plans only (offices marked as not
+    available)."""
+    v = str(raw or '').strip().lower()
+    if v in ('only', '2', 'coworking'):
+        return 'only'
+    return '1' if v in ('1', 'true', 'yes', 'on') else '0'
 
 @app.route('/compare')
 def compare_direct():
@@ -1767,6 +1788,7 @@ def compare_direct():
         return 'No space IDs provided', 400
     price_overrides = _parse_office_picks(request.args.get('offices'))
     show_coworking = _coworking_flag(request.args.get('coworking'))
+    coworking_modes = _parse_coworking_modes(request.args.get('cw_modes'))
 
     hubble_ids = [i.strip() for i in ids_param.split(',') if i.strip()]
     names      = [urllib.parse.unquote(n) for n in names_param.split(',') if n.strip()]
@@ -1778,7 +1800,7 @@ def compare_direct():
 
         # Reuse an existing share_link with the same set of space IDs
         # Use a canonical key (sorted, pipe-separated) to match without scanning all rows
-        canonical_key = _canonical_with_picks('|'.join(sorted_ids), price_overrides, show_coworking)
+        canonical_key = _canonical_with_picks('|'.join(sorted_ids), price_overrides, show_coworking, coworking_modes)
         token = None
         existing_label = None
         row = conn.execute(
@@ -1810,9 +1832,9 @@ def compare_direct():
             else:
                 label = ', '.join(centre_names[:2]) + (' + more' if len(centre_names) > 2 else '')
             conn.execute(
-                'INSERT INTO share_links (token, label, centre_ids, centre_names, canonical_ids, personalised_message, recommended_ids, price_overrides, show_coworking) VALUES (?,?,?,?,?,?,?,?,?)',
+                'INSERT INTO share_links (token, label, centre_ids, centre_names, canonical_ids, personalised_message, recommended_ids, price_overrides, show_coworking, coworking_modes) VALUES (?,?,?,?,?,?,?,?,?,?)',
                 (token, label, json.dumps(hubble_ids), json.dumps(centre_names), canonical_key,
-                 personalised_message or None, recommended_ids_param or None, price_overrides, show_coworking)
+                 personalised_message or None, recommended_ids_param or None, price_overrides, show_coworking, coworking_modes)
             )
         else:
             updates = []
@@ -1859,7 +1881,7 @@ def compare_direct():
     def _card_priority(c):
         if str(c.get('id','')) in rec_str or str(c.get('hubble_id','')) in rec_str:
             return 0
-        if link.get('show_coworking') != '0' and c.get('memberships') and c.get('memberships') != '[]':
+        if c.get('cw_mode') != '0' and c.get('memberships') and c.get('memberships') != '[]':
             return 1
         return 2
     centres = sorted(centres, key=_card_priority)
@@ -1882,6 +1904,25 @@ def _apply_price_overrides(link, centres):
         if opts:
             c['price_from'] = opts[0]['amount']
             c['price_options'] = opts
+    # What each card shows: the link's choice, or the per-space one made in
+    # the map's share window. '0' office prices only, '1' offices + coworking
+    # plans, 'only' coworking plans with a "private offices aren't
+    # available here" note. Links from before the toggle (NULL) show both.
+    modes = json.loads(link.get('coworking_modes') or '{}')
+    for c in centres:
+        mode = modes.get(c.get('name'), link.get('show_coworking'))
+        c['cw_mode'] = mode
+        if mode == 'only':
+            c['price_from'] = None
+            c['price_options'] = None
+            c['min_desks'] = None
+            c['offices_unavailable'] = True
+        # a space with no office price always shows its coworking plans --
+        # and, on new links, says so: "Private offices aren't available here
+        # at the moment, but coworking is" (as with "Only coworking")
+        if mode is not None and not c.get('price_from') and c.get('coworking_tiers'):
+            c['offices_unavailable'] = True
+        c['show_cw'] = bool(c.get('coworking_tiers')) and (mode != '0' or not c.get('price_from'))
     return centres
 
 @app.route('/compare/<token>')
@@ -1920,7 +1961,7 @@ def compare_page(token):
     def _card_priority(c):
         if str(c.get('id','')) in rec_str or str(c.get('hubble_id','')) in rec_str:
             return 0
-        if link.get('show_coworking') != '0' and c.get('memberships') and c.get('memberships') != '[]':
+        if c.get('cw_mode') != '0' and c.get('memberships') and c.get('memberships') != '[]':
             return 1
         return 2
     centres = sorted(centres, key=_card_priority)

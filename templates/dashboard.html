@@ -206,11 +206,14 @@
         <input id="sl-phone" type="tel" placeholder="+44 7xxx xxxxxx"
                style="width:100%;border:1.5px solid #E8E9F3;border-radius:8px;padding:10px 12px;font-size:14px;outline:none;font-family:inherit">
       </div>
-      <label style="display:flex;align-items:center;justify-content:space-between;gap:12px;border:1.5px solid #E8E9F3;border-radius:8px;padding:10px 12px;cursor:pointer">
-        <span><span style="font-size:13px;font-weight:600;color:#374151;display:block">Show coworking options</span>
-          <span style="font-size:12px;color:#9CA3AF">Off: the client sees private offices only</span></span>
-        <input id="sl-coworking" type="checkbox" style="width:18px;height:18px;accent-color:#1E22AA;cursor:pointer">
-      </label>
+      <div>
+        <label style="font-size:13px;font-weight:600;color:#374151;display:block;margin-bottom:6px">What the client sees</label>
+        <select id="sl-coworking" style="width:100%;border:1.5px solid #E8E9F3;border-radius:8px;padding:10px 12px;font-size:14px;outline:none;font-family:inherit;background:#fff">
+          <option value="0" selected>Only private office</option>
+          <option value="only">Only coworking (says private offices aren't available)</option>
+          <option value="1">Both (private office + coworking)</option>
+        </select>
+      </div>
       <div>
         <label style="font-size:13px;font-weight:600;color:#374151;display:block;margin-bottom:6px">Search & add spaces</label>
         <input id="sl-search" type="text" placeholder="Type space name…"
@@ -393,13 +396,17 @@ let selectedCentres = []; // [{id, name}]
 let importedRecommendedIds = []; // resolved centre ids flagged as "recommended" from an imported map link
 let importedOffices = null;       // offices ticked on the map (raw JSON from the link's offices= param)
 // the map link's coworking=1 (the "Show coworking options" toggle)
-function _coworkingFromUrl(url){ return /[?&]coworking=1\b/.test(url||''); }
+// per-space choice ({name: mode}) from the map link's cw_modes= param
+function _cwModesFromUrl(url){ const m=/[?&]cw_modes=([^&\s]+)/.exec(url||''); try{ return m ? decodeURIComponent(m[1]) : null; }catch(e){ return null; } }
+let importedCwModes = null;
+function _coworkingFromUrl(url){ const m=/[?&]coworking=(1|only)\b/.exec(url||''); return m ? m[1] : '0'; }
 
 function openCreateModal() {
   selectedCentres = [];
   importedRecommendedIds = [];
   importedOffices = null;
-  document.getElementById('sl-coworking').checked = false;
+  document.getElementById('sl-coworking').value = '0';
+  importedCwModes = null;
   document.getElementById('sl-label').value = '';
   document.getElementById('sl-email').value = '';
   document.getElementById('sl-phone').value = '';
@@ -449,7 +456,8 @@ async function parseMapUrl(url, explicit=false) {
     importedOffices = o ? decodeURIComponent(o[1]) : null;
   }
   if(!ids.length) return;
-  document.getElementById('sl-coworking').checked = _coworkingFromUrl(url);
+  document.getElementById('sl-coworking').value = _coworkingFromUrl(url);
+  importedCwModes = _cwModesFromUrl(url);
 
   // Look up each hubble_id in our local DB via search
   const status = document.getElementById('sl-import-status');
@@ -566,7 +574,8 @@ function createLink() {
       client_phone: document.getElementById('sl-phone').value.trim(),
       recommended_ids: importedRecommendedIds,
       offices: importedOffices,
-      coworking: document.getElementById('sl-coworking').checked ? '1' : '0',
+      coworking: document.getElementById('sl-coworking').value,
+      cw_modes: importedCwModes,
     })
   })
   .then(r => r.json())
@@ -686,7 +695,8 @@ async function quickRegister() {
         client_email: email || null,
         recommended_ids: recIds,
         offices: offices,
-        coworking: _coworkingFromUrl(url) ? '1' : '0',
+        coworking: _coworkingFromUrl(url),
+        cw_modes: _cwModesFromUrl(url),
         client_phone: phone || null
       })
     });
