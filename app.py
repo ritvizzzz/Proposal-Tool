@@ -179,7 +179,7 @@ def init_db():
     # migrate: add new columns to share_links if missing
     with get_db() as conn:
         # price_overrides: per-proposal quoted prices, see _apply_price_overrides
-        for col_def in ['client_email TEXT', 'client_phone TEXT', 'canonical_ids TEXT', 'personalised_message TEXT', 'recommended_ids TEXT', 'price_overrides TEXT']:
+        for col_def in ['client_email TEXT', 'client_phone TEXT', 'canonical_ids TEXT', 'personalised_message TEXT', 'recommended_ids TEXT', 'price_overrides TEXT', 'show_coworking TEXT']:
             col_name = col_def.split()[0]
             try:
                 conn.execute(f'ALTER TABLE share_links ADD COLUMN {col_name} TEXT')
@@ -1459,6 +1459,7 @@ def share_link_create():
     recommended_ids = [str(r) for r in (data.get('recommended_ids') or [])]
     # Office picks carried on a pasted map link (same as /compare?offices=)
     price_overrides = _parse_office_picks(data.get('offices'))
+    show_coworking = _coworking_flag(data.get('coworking'))
     sorted_ids = sorted(centre_ids)
 
     with get_db() as conn:
@@ -1484,7 +1485,7 @@ def share_link_create():
                     centre_names.append(fallback_name)
 
         # Reuse existing link with same space set (avoids dashboard duplicates)
-        canonical_key = _canonical_with_picks('|'.join(sorted_ids), price_overrides)
+        canonical_key = _canonical_with_picks('|'.join(sorted_ids), price_overrides, show_coworking)
         token = None
         row = conn.execute(
             'SELECT token FROM share_links WHERE canonical_ids=? ORDER BY created_at DESC LIMIT 1',
@@ -1492,7 +1493,7 @@ def share_link_create():
         ).fetchone()
         if row:
             token = row['token']
-        elif not price_overrides:
+        elif False:  # legacy scan disabled -- see compare_direct
             for old_row in conn.execute('SELECT token, centre_ids FROM share_links WHERE canonical_ids IS NULL ORDER BY created_at DESC LIMIT 200').fetchall():
                 try:
                     if sorted(json.loads(old_row['centre_ids'])) == sorted_ids:
@@ -1505,9 +1506,9 @@ def share_link_create():
         if not token:
             token = secrets.token_urlsafe(8)
             conn.execute(
-                'INSERT INTO share_links (token, label, centre_ids, centre_names, canonical_ids, client_email, client_phone, recommended_ids, price_overrides) VALUES (?,?,?,?,?,?,?,?,?)',
+                'INSERT INTO share_links (token, label, centre_ids, centre_names, canonical_ids, client_email, client_phone, recommended_ids, price_overrides, show_coworking) VALUES (?,?,?,?,?,?,?,?,?,?)',
                 (token, label, json.dumps(centre_ids), json.dumps(centre_names), canonical_key, client_email, client_phone,
-                 json.dumps(recommended_ids) if recommended_ids else None, price_overrides)
+                 json.dumps(recommended_ids) if recommended_ids else None, price_overrides, show_coworking)
             )
         else:
             updates = []
@@ -1739,12 +1740,16 @@ def _parse_office_picks(raw):
     except (ValueError, TypeError):
         return None
 
-def _canonical_with_picks(canonical_key, price_overrides):
-    # A different office selection is a different proposal -- never change
-    # the prices on a link that may already have been sent
+def _canonical_with_picks(canonical_key, price_overrides, show_coworking='0'):
+    # A different office selection (or coworking choice) is a different
+    # proposal -- never change what's on a link that may already be sent
     if price_overrides:
-        return canonical_key + '|offices:' + hashlib.sha1(price_overrides.encode()).hexdigest()[:12]
-    return canonical_key
+        canonical_key += '|offices:' + hashlib.sha1(price_overrides.encode()).hexdigest()[:12]
+    return canonical_key + '|cowork:' + show_coworking
+
+def _coworking_flag(raw):
+    """The team's "show coworking options" toggle -> '1' / '0'."""
+    return '1' if str(raw or '').strip().lower() in ('1', 'true', 'yes', 'on') else '0'
 
 @app.route('/compare')
 def compare_direct():
@@ -1761,6 +1766,7 @@ def compare_direct():
     if not ids_param:
         return 'No space IDs provided', 400
     price_overrides = _parse_office_picks(request.args.get('offices'))
+    show_coworking = _coworking_flag(request.args.get('coworking'))
 
     hubble_ids = [i.strip() for i in ids_param.split(',') if i.strip()]
     names      = [urllib.parse.unquote(n) for n in names_param.split(',') if n.strip()]
@@ -1772,7 +1778,7 @@ def compare_direct():
 
         # Reuse an existing share_link with the same set of space IDs
         # Use a canonical key (sorted, pipe-separated) to match without scanning all rows
-        canonical_key = _canonical_with_picks('|'.join(sorted_ids), price_overrides)
+        canonical_key = _canonical_with_picks('|'.join(sorted_ids), price_overrides, show_coworking)
         token = None
         existing_label = None
         row = conn.execute(
@@ -1782,7 +1788,9 @@ def compare_direct():
         if row:
             token = row['token']
             existing_label = row['label']
-        elif not price_overrides:
+        elif False:
+            # (disabled: every key now carries the coworking choice, which
+            # links from before it can't be assumed to match)
             # Legacy: scan recent links (capped) for backward compat with rows without canonical_ids
             for old_row in conn.execute('SELECT token, label, centre_ids FROM share_links WHERE canonical_ids IS NULL ORDER BY created_at DESC LIMIT 200').fetchall():
                 try:
@@ -1802,9 +1810,9 @@ def compare_direct():
             else:
                 label = ', '.join(centre_names[:2]) + (' + more' if len(centre_names) > 2 else '')
             conn.execute(
-                'INSERT INTO share_links (token, label, centre_ids, centre_names, canonical_ids, personalised_message, recommended_ids, price_overrides) VALUES (?,?,?,?,?,?,?,?)',
+                'INSERT INTO share_links (token, label, centre_ids, centre_names, canonical_ids, personalised_message, recommended_ids, price_overrides, show_coworking) VALUES (?,?,?,?,?,?,?,?,?)',
                 (token, label, json.dumps(hubble_ids), json.dumps(centre_names), canonical_key,
-                 personalised_message or None, recommended_ids_param or None, price_overrides)
+                 personalised_message or None, recommended_ids_param or None, price_overrides, show_coworking)
             )
         else:
             updates = []
@@ -1851,7 +1859,7 @@ def compare_direct():
     def _card_priority(c):
         if str(c.get('id','')) in rec_str or str(c.get('hubble_id','')) in rec_str:
             return 0
-        if c.get('memberships') and c.get('memberships') != '[]':
+        if link.get('show_coworking') != '0' and c.get('memberships') and c.get('memberships') != '[]':
             return 1
         return 2
     centres = sorted(centres, key=_card_priority)
@@ -1912,7 +1920,7 @@ def compare_page(token):
     def _card_priority(c):
         if str(c.get('id','')) in rec_str or str(c.get('hubble_id','')) in rec_str:
             return 0
-        if c.get('memberships') and c.get('memberships') != '[]':
+        if link.get('show_coworking') != '0' and c.get('memberships') and c.get('memberships') != '[]':
             return 1
         return 2
     centres = sorted(centres, key=_card_priority)

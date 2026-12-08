@@ -650,7 +650,10 @@ body { font-family: 'Plus Jakarta Sans', sans-serif; background: #F7F8FC; color:
         </div>
         {% endif %}
 
-        {% if c.coworking_tiers %}
+        {# Coworking plans only when the team switched them on for this link
+           (links from before the toggle keep showing them); a coworking-only
+           space with no office price still shows its plans #}
+        {% if c.coworking_tiers and (link.show_coworking != '0' or not c.price_from) %}
         <div class="cow-panel">
           <div class="cow-panel-head"><span class="ico">🪑</span>Coworking also available</div>
           <div class="cow-wrap">
