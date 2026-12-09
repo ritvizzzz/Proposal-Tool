@@ -300,6 +300,19 @@ def init_db():
         ]:
             conn.execute('UPDATE centres SET lat=?, lng=?, coordinates=? WHERE name=? AND ABS(lat-?) < 0.0005',
                          (lat, lng, f'{lng};{lat}', name, bad_lat))
+    # migrate: Hubble photos whose file names hold an escaped character
+    # ("12%2B47.jpg") 404 at Hubble's resizer unless the inner URL is escaped
+    # once more ("12%252B47.jpg"), so they never mirrored (Fora and 18 other
+    # centres, 9 Dec 2026). Only rows not yet re-escaped; the photo mirror
+    # then copies them onto the volume.
+    with get_db() as conn:
+        _proxy = 'https://images.hubblehq.com/_/w:1200/q:70/plain/https://d5386sw7psprn.cloudfront.net/'
+        for img_id, fn in conn.execute(
+                "SELECT id, filename FROM centre_images WHERE filename LIKE ? AND filename LIKE '%\\%%' ESCAPE '\\'",
+                (_proxy + '%',)).fetchall():
+            path = fn[len(_proxy):]
+            if '%' in path and '%25' not in path:
+                conn.execute('UPDATE centre_images SET filename=? WHERE id=?', (_proxy + path.replace('%', '%25'), img_id))
 
 # SSE event broadcast for real-time dashboard
 _sse_queues = []
@@ -3542,7 +3555,9 @@ def _import_hubble_photos(cid, hubble_id):
     added = 0
     for i, path in enumerate(paths[:6]):
         try:
-            r = requests.get(f'https://images.hubblehq.com/_/w:1200/q:70/plain/https://d5386sw7psprn.cloudfront.net/{path}',
+            # The resizer takes the inner URL escaped once more: a file named
+            # "12%2B47.jpg" is ".../12%252B47.jpg" here (plain names unchanged)
+            r = requests.get(f'https://images.hubblehq.com/_/w:1200/q:70/plain/https://d5386sw7psprn.cloudfront.net/{urllib.parse.quote(path, safe="/")}',
                              headers={'User-Agent': 'Mozilla/5.0'}, timeout=30)
             r.raise_for_status()
             out_name = save_image_bytes(r.content, img_dir, f'centre_{cid}_hb')
