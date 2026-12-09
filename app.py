@@ -313,6 +313,11 @@ def init_db():
             path = fn[len(_proxy):]
             if '%' in path and '%25' not in path:
                 conn.execute('UPDATE centre_images SET filename=? WHERE id=?', (_proxy + path.replace('%', '%25'), img_id))
+        # One Capital Tower photo's stored name is itself escaped ("capital%20tower"),
+        # so it needs a third level
+        conn.execute('UPDATE centre_images SET filename=? WHERE filename=?', (
+            _proxy + 'listings/uploads/spaces/3539/1482073908576-capital%252520tower%252520s%25253ao%252520cgi.jpg',
+            _proxy + 'listings/uploads/spaces/3539/1482073908576-capital%2520tower%2520s%253ao%2520cgi.jpg'))
 
 # SSE event broadcast for real-time dashboard
 _sse_queues = []
